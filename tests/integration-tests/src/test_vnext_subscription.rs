@@ -1754,6 +1754,8 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
     // be treated as any of those legacy account kinds.
     for (label, target) in [
         ("Authority Consent Registry", fixture.consent_registry),
+        ("Plan Revision Registry", fixture.plan_revision_registry),
+        ("Subscription Lifecycle Registry", fixture.lifecycle_registry),
         ("VNext Authority", fixture.authority),
         ("VNext Plan", fixture.plan),
         ("VNext Subscription", fixture.subscription),
@@ -1773,6 +1775,9 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
     // attempted by placing a VNext account in the legacy delegation position.
     for (label, target) in [
         ("Authority Consent Registry", fixture.consent_registry),
+        ("Plan Revision Registry", fixture.plan_revision_registry),
+        ("Subscription Lifecycle Registry", fixture.lifecycle_registry),
+        ("VNext Authority", fixture.authority),
         ("VNext Plan", fixture.plan),
         ("VNext Subscription", fixture.subscription),
     ] {
@@ -1790,25 +1795,36 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
         assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
     }
 
-    // The legacy abandoned-Subscription recovery handler must not close a
-    // VNext Subscription even when supplied its genuine VNext Plan and Authority.
-    let abandoned_vnext_subscription = instruction(
-        16,
-        &[],
-        vec![
-            AccountMeta::new(fixture.subscriber.pubkey(), true),
-            AccountMeta::new(fixture.subscription, false),
-            AccountMeta::new_readonly(fixture.authority, false),
-            AccountMeta::new_readonly(fixture.plan, false),
-        ],
-    );
-    build_and_send_transaction(
-        &mut fixture.litesvm,
-        &[&fixture.subscriber],
-        &fixture.subscriber.pubkey(),
-        &abandoned_vnext_subscription,
-    )
-    .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+    // The legacy abandoned-Subscription recovery handler must not close
+    // the VNext Subscription or reinterpret any VNext-owned Registry/Plan/
+    // Authority account as a legacy SubscriptionDelegation.
+    for (label, target) in [
+        ("Authority Consent Registry", fixture.consent_registry),
+        ("Plan Revision Registry", fixture.plan_revision_registry),
+        ("Subscription Lifecycle Registry", fixture.lifecycle_registry),
+        ("VNext Authority", fixture.authority),
+        ("VNext Plan", fixture.plan),
+        ("VNext Subscription", fixture.subscription),
+    ] {
+        let abandoned = instruction(
+            16,
+            &[],
+            vec![
+                AccountMeta::new(fixture.subscriber.pubkey(), true),
+                AccountMeta::new(target, false),
+                AccountMeta::new_readonly(fixture.authority, false),
+                AccountMeta::new_readonly(fixture.plan, false),
+            ],
+        );
+        build_and_send_transaction(
+            &mut fixture.litesvm,
+            &[&fixture.subscriber],
+            &fixture.subscriber.pubkey(),
+            &abandoned,
+        )
+        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
+    }
 
     // Unversioned legacy Authority Init/Close/Revoke selectors are fail-closed
     // at dispatch. They cannot revoke the live VNext source delegate or close

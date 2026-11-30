@@ -1722,3 +1722,206 @@ fn vnext_rejects_cumulative_period_overdraft_without_state_mutation() {
     assert_eq!(get_ata_balance(&fixture.litesvm, &fixture.destination), destination_before);
     assert_eq!(fixture.litesvm.get_account(&fixture.subscription).unwrap().data, subscription_before);
 }
+
+/// Legacy compatibility selectors that remain in the VNext dispatcher must not
+/// reinterpret, revoke, or recover VNext-owned accounts. This tests the VNext
+/// binary itself (not only the immutable v0.5.0 binary) and snapshots every
+/// account in the source lineage before exercising legacy close/revoke/recovery
+/// and Authority-migration account-substitution attempts.
+#[test]
+fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically() {
+    let mut fixture = setup_vnext_transfer_fixture();
+    let tracked = [
+        ("Authority Consent Registry", fixture.consent_registry),
+        ("VNext Authority", fixture.authority),
+        ("VNext Plan", fixture.plan),
+        ("Plan Revision Registry", fixture.plan_revision_registry),
+        ("VNext Subscription", fixture.subscription),
+        ("Subscription Lifecycle Registry", fixture.lifecycle_registry),
+        ("VNext source token account", fixture.source),
+        ("destination token account", fixture.destination),
+    ];
+    let snapshots: Vec<_> = tracked
+        .iter()
+        .map(|(label, address)| {
+            let account = fixture.litesvm.get_account(address).expect("fixture account must exist");
+            (*label, *address, account.data, account.lamports, account.owner)
+        })
+        .collect();
+
+    // RevokeDelegation is intentionally still available for legacy Fixed,
+    // Recurring and Subscription accounts. VNext-owned discriminators must not
+    // be treated as any of those legacy account kinds.
+    for (label, target) in [
+        ("Authority Consent Registry", fixture.consent_registry),
+        ("VNext Authority", fixture.authority),
+        ("VNext Plan", fixture.plan),
+        ("VNext Subscription", fixture.subscription),
+    ] {
+        let ix = instruction(
+            3,
+            &[],
+            vec![
+                AccountMeta::new(fixture.subscriber.pubkey(), true),
+                AccountMeta::new(target, false),
+            ],
+        );
+        build_and_send_transaction(
+            &mut fixture.litesvm,
+            &[&fixture.subscriber],
+            &fixture.subscriber.pubkey(),
+            &ix,
+        )
+        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
+    }
+
+    // Sponsor recovery must reject each VNext account family rather than close
+    // it as a legacy Fixed/Recurring delegation. Account substitution here is
+    // attempted by placing a VNext account in the legacy delegation position.
+    for (label, target) in [
+        ("Authority Consent Registry", fixture.consent_registry),
+        ("VNext Plan", fixture.plan),
+        ("VNext Subscription", fixture.subscription),
+    ] {
+        let ix = instruction(
+            15,
+            &[],
+            vec![
+                AccountMeta::new(fixture.subscriber.pubkey(), true),
+                AccountMeta::new(target, false),
+                AccountMeta::new_readonly(fixture.authority, false),
+            ],
+        );
+        build_and_send_transaction(
+            &mut fixture.litesvm,
+            &[&fixture.subscriber],
+            &fixture.subscriber.pubkey(),
+            &ix,
+        )
+        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
+    }
+
+    // The legacy abandoned-Subscription recovery handler must not close a
+    // VNext Subscription even when supplied its genuine VNext Plan and Authority.
+    let abandoned_vnext_subscription = instruction(
+        16,
+        &[],
+        vec![
+            AccountMeta::new(fixture.subscriber.pubkey(), true),
+            AccountMeta::new(fixture.subscription, false),
+            AccountMeta::new_readonly(fixture.authority, false),
+            AccountMeta::new_readonly(fixture.plan, false),
+        ],
+    );
+    build_and_send_transaction(
+        &mut fixture.litesvm,
+        &[&fixture.subscriber],
+        &fixture.subscriber.pubkey(),
+        &abandoned_vnext_subscription,
+    )
+    .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+
+    // Unversioned legacy Authority Init/Close/Revoke selectors are fail-closed
+    // at dispatch. They cannot revoke the live VNext source delegate or close
+    // the tuple-bound Authority.
+    let legacy_init = instruction(
+        0,
+        &[],
+        vec![
+            AccountMeta::new(fixture.subscriber.pubkey(), true),
+            AccountMeta::new(fixture.authority, false),
+            AccountMeta::new_readonly(fixture.mint, false),
+            AccountMeta::new(fixture.source, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+        ],
+    );
+    build_and_send_transaction(
+        &mut fixture.litesvm,
+        &[&fixture.subscriber],
+        &fixture.subscriber.pubkey(),
+        &legacy_init,
+    )
+    .assert_err(SubscriptionsError::LegacyInstructionDisabled);
+
+    let legacy_close = instruction(
+        6,
+        &[],
+        vec![
+            AccountMeta::new(fixture.subscriber.pubkey(), true),
+            AccountMeta::new(fixture.authority, false),
+        ],
+    );
+    build_and_send_transaction(
+        &mut fixture.litesvm,
+        &[&fixture.subscriber],
+        &fixture.subscriber.pubkey(),
+        &legacy_close,
+    )
+    .assert_err(SubscriptionsError::LegacyInstructionDisabled);
+
+    let legacy_revoke = instruction(
+        14,
+        &[],
+        vec![
+            AccountMeta::new(fixture.subscriber.pubkey(), true),
+            AccountMeta::new(fixture.source, false),
+            AccountMeta::new_readonly(fixture.mint, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            AccountMeta::new(fixture.authority, false),
+        ],
+    );
+    build_and_send_transaction(
+        &mut fixture.litesvm,
+        &[&fixture.subscriber],
+        &fixture.subscriber.pubkey(),
+        &legacy_revoke,
+    )
+    .assert_err(SubscriptionsError::LegacyInstructionDisabled);
+
+    // The additive legacy migration handlers (28/29) are intentionally
+    // available only for the canonical-ATA legacy Authority. Passing the
+    // VNext non-ATA Authority/Registry tuple must not reinterpret it as legacy.
+    let mut authority_action = Vec::with_capacity(24);
+    authority_action.extend_from_slice(&1u64.to_le_bytes()); // expected generation
+    authority_action.extend_from_slice(&0u64.to_le_bytes()); // action nonce
+    authority_action.extend_from_slice(&(current_ts() + 3_600).to_le_bytes()); // on-chain deadline
+    for discriminator in [28u8, 29u8] {
+        let migration = instruction(
+            discriminator,
+            &authority_action,
+            vec![
+                AccountMeta::new(fixture.subscriber.pubkey(), true),
+                AccountMeta::new(fixture.consent_registry, false),
+                AccountMeta::new(fixture.authority, false),
+                AccountMeta::new_readonly(fixture.mint, false),
+                AccountMeta::new(fixture.source, false),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+                AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            ],
+        );
+        build_and_send_transaction(
+            &mut fixture.litesvm,
+            &[&fixture.subscriber],
+            &fixture.subscriber.pubkey(),
+            &migration,
+        )
+        .assert_err(SubscriptionsError::InvalidSubscriptionAuthorityPda);
+    }
+
+    // All failed compatibility/recovery routes must be atomic: account bytes,
+    // owners, lamports, token balances and the active delegate remain intact.
+    for (label, address, data, lamports, owner) in snapshots {
+        let after = fixture.litesvm.get_account(&address).expect("failed legacy route closed an account");
+        assert_eq!(after.data, data, "{label} data changed");
+        assert_eq!(after.lamports, lamports, "{label} lamports changed");
+        assert_eq!(after.owner, owner, "{label} owner changed");
+    }
+    let source_after = fetch_account::<TokenAccount>(&fixture.litesvm, &fixture.source);
+    assert_eq!(source_after.amount, 2_000_000);
+    assert_eq!(source_after.delegate, Some(fixture.authority).into());
+    assert_eq!(source_after.delegated_amount, u64::MAX);
+    assert_eq!(get_ata_balance(&fixture.litesvm, &fixture.destination), 0);
+}

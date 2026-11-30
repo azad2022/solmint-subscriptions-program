@@ -446,6 +446,67 @@ fn vnext_legacy_program_authority_and_transfer_routes_preserve_non_ata_lineage()
         .fixed()
         .is_err());
 
+    // The independent Legacy TransferRecurring path must enforce the same source
+    // isolation as TransferFixed. Use a valid Legacy recurring permission but
+    // substitute the VNext non-ATA source that is delegated to the VNext Authority.
+    let recurring_delegation_before = litesvm.get_account(&recurring_delegation).unwrap();
+    let recurring_source_before = litesvm.get_account(&vnext_source).unwrap();
+    let recurring_destination_before = litesvm.get_account(&delegatee_ata).unwrap();
+
+    let recurring_vnext_source_transfer =
+        TransferDelegation::new(&mut litesvm, &delegatee, subscriber.pubkey(), mint, recurring_delegation)
+            .amount(10_000)
+            .from(vnext_source)
+            .to(delegatee_ata)
+            .recurring();
+    assert!(
+        recurring_vnext_source_transfer.is_err(),
+        "immutable Legacy TransferRecurring must reject a VNext non-ATA source"
+    );
+
+    let recurring_delegation_after = litesvm.get_account(&recurring_delegation).unwrap();
+    let recurring_source_after = litesvm.get_account(&vnext_source).unwrap();
+    let recurring_destination_after = litesvm.get_account(&delegatee_ata).unwrap();
+    assert_eq!(recurring_delegation_after.data, recurring_delegation_before.data);
+    assert_eq!(recurring_delegation_after.lamports, recurring_delegation_before.lamports);
+    assert_eq!(recurring_source_after.data, recurring_source_before.data);
+    assert_eq!(recurring_source_after.lamports, recurring_source_before.lamports);
+    assert_eq!(recurring_destination_after.data, recurring_destination_before.data);
+    assert_eq!(recurring_destination_after.lamports, recurring_destination_before.lamports);
+    assert_eq!(fetch_account::<TokenAccount>(&litesvm, &vnext_source).amount, 2_000_000);
+    assert_eq!(fetch_account::<TokenAccount>(&litesvm, &delegatee_ata).amount, 0);
+
+    // Also try the old recurring discriminator with the VNext Authority supplied
+    // explicitly. It must not bypass the canonical-source and delegate binding.
+    let substituted_authority_recurring_transfer = legacy_transfer_ix(
+        5,
+        recurring_delegation,
+        vnext_authority,
+        vnext_source,
+        delegatee_ata,
+        mint,
+        TOKEN_PROGRAM_ID,
+        &subscriber.pubkey(),
+        &delegatee.pubkey(),
+        10_000,
+        vec![AccountMeta::new(vnext_registry, false), AccountMeta::new(vnext_authority, false)],
+    );
+    assert!(!send_signed(&mut litesvm, &delegatee, substituted_authority_recurring_transfer));
+    assert_vnext_lineage_unchanged(
+        &litesvm,
+        &vnext_registry,
+        &registry_before.data,
+        registry_before.lamports,
+        &vnext_authority,
+        &authority_before.data,
+        authority_before.lamports,
+        &vnext_source,
+        &source_before.data,
+        source_before.lamports,
+        vnext_authority,
+    );
+    assert_eq!(fetch_account::<TokenAccount>(&litesvm, &delegatee_ata).amount, 0);
+
     let substituted_authority_transfer = legacy_transfer_ix(
         4,
         fixed_delegation,

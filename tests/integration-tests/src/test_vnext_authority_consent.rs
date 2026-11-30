@@ -783,3 +783,115 @@ fn vnext_delayed_revoke_cannot_revoke_a_newer_authority_generation() {
     assert_eq!(source_after_stale_revoke.delegated_amount, u64::MAX);
     assert_eq!(source_after_stale_revoke.amount, balance_before_stale_revoke);
 }
+
+#[test]
+fn vnext_revoke_rejects_subscriber_mint_authority_and_token_program_substitution_atomically() {
+    let (litesvm, subscriber) = &mut setup();
+    let wrong_subscriber = crate::tests::utils::init_wallet(litesvm, 10_000_000_000);
+    let mint = init_mint(litesvm, TOKEN_PROGRAM_ID, MINT_DECIMALS, 1_000_000_000, Some(subscriber.pubkey()), &[]);
+    let wrong_mint = init_mint(litesvm, TOKEN_PROGRAM_ID, MINT_DECIMALS, 1_000_000_000, Some(subscriber.pubkey()), &[]);
+    let source = init_aux_token_account(litesvm, mint, subscriber.pubkey(), 1_000_000);
+    let wrong_source = init_aux_token_account(litesvm, mint, subscriber.pubkey(), 500_000);
+    let (registry, authority) = derive_vnext_accounts(&subscriber.pubkey(), &mint, &source);
+    let (_, wrong_source_authority) = derive_vnext_accounts(&subscriber.pubkey(), &mint, &wrong_source);
+    let deadline = current_ts() + 3_600;
+
+    let authorize = authorize_ix(
+        &subscriber.pubkey(),
+        registry,
+        authority,
+        mint,
+        source,
+        0,
+        0,
+        deadline,
+    );
+    build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &authorize).assert_ok();
+
+    let registry_before = litesvm.get_account(&registry).unwrap();
+    let authority_before = litesvm.get_account(&authority).unwrap();
+    let source_before = litesvm.get_account(&source).unwrap();
+    let source_state_before = crate::tests::utils::fetch_account::<TokenAccount>(litesvm, &source);
+    assert_eq!(source_state_before.delegate, Some(authority).into());
+    assert_eq!(source_state_before.delegated_amount, u64::MAX);
+
+    // A different valid mint or signer cannot borrow the consent lineage PDA.
+    let wrong_mint_revoke = revoke_ix(
+        &subscriber.pubkey(),
+        registry,
+        authority,
+        wrong_mint,
+        source,
+        1,
+        0,
+        deadline,
+    );
+    build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &wrong_mint_revoke)
+        .assert_err(SubscriptionsError::AuthorityConsentRegistryInvalidPda);
+
+    let wrong_subscriber_revoke = revoke_ix(
+        &wrong_subscriber.pubkey(),
+        registry,
+        authority,
+        mint,
+        source,
+        1,
+        0,
+        deadline,
+    );
+    build_and_send_transaction(litesvm, &[&wrong_subscriber], &wrong_subscriber.pubkey(), &wrong_subscriber_revoke)
+        .assert_err(SubscriptionsError::AuthorityConsentRegistryInvalidPda);
+
+    // A valid Authority PDA for another source account is not interchangeable
+    // with the Authority recorded in this Registry.
+    let wrong_authority_revoke = revoke_ix(
+        &subscriber.pubkey(),
+        registry,
+        wrong_source_authority,
+        mint,
+        source,
+        1,
+        0,
+        deadline,
+    );
+    build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &wrong_authority_revoke)
+        .assert_err(SubscriptionsError::VNextAuthorityInvalidPda);
+
+    // A mint owned by SPL Token cannot be processed as though Token-2022 owned
+    // it. The runtime owner check must fail before any Registry/delegate write.
+    let wrong_token_program_revoke = Instruction {
+        program_id: PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(subscriber.pubkey(), true),
+            AccountMeta::new(registry, false),
+            AccountMeta::new(authority, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new(source, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(TOKEN_2022_PROGRAM_ID, false),
+        ],
+        data: authority_action_data(19, 1, 0, deadline),
+    };
+    assert!(
+        build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &wrong_token_program_revoke).is_err(),
+        "a Token Program substitution must fail"
+    );
+
+    let registry_after = litesvm.get_account(&registry).unwrap();
+    let authority_after = litesvm.get_account(&authority).unwrap();
+    let source_after = litesvm.get_account(&source).unwrap();
+    assert_eq!(registry_after.data, registry_before.data, "failed revoke changed Registry bytes");
+    assert_eq!(registry_after.lamports, registry_before.lamports, "failed revoke changed Registry rent");
+    assert_eq!(authority_after.data, authority_before.data, "failed revoke changed Authority bytes");
+    assert_eq!(authority_after.lamports, authority_before.lamports, "failed revoke changed Authority rent");
+    assert_eq!(source_after.data, source_before.data, "failed revoke changed source token bytes");
+    assert_eq!(source_after.lamports, source_before.lamports, "failed revoke changed source token rent");
+
+    let source_state_after = crate::tests::utils::fetch_account::<TokenAccount>(litesvm, &source);
+    assert_eq!(source_state_after.amount, source_state_before.amount);
+    assert_eq!(source_state_after.delegate, Some(authority).into());
+    assert_eq!(source_state_after.delegated_amount, u64::MAX);
+    let wrong_source_state = crate::tests::utils::fetch_account::<TokenAccount>(litesvm, &wrong_source);
+    assert_eq!(wrong_source_state.amount, 500_000);
+    assert!(wrong_source_state.delegate.is_none());
+}

@@ -1761,18 +1761,10 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
         let ix = instruction(
             3,
             &[],
-            vec![
-                AccountMeta::new(fixture.subscriber.pubkey(), true),
-                AccountMeta::new(target, false),
-            ],
+            vec![AccountMeta::new(fixture.subscriber.pubkey(), true), AccountMeta::new(target, false)],
         );
-        build_and_send_transaction(
-            &mut fixture.litesvm,
-            &[&fixture.subscriber],
-            &fixture.subscriber.pubkey(),
-            &ix,
-        )
-        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        build_and_send_transaction(&mut fixture.litesvm, &[&fixture.subscriber], &fixture.subscriber.pubkey(), &ix)
+            .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
         assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
     }
 
@@ -1849,10 +1841,7 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
     let legacy_close = instruction(
         6,
         &[],
-        vec![
-            AccountMeta::new(fixture.subscriber.pubkey(), true),
-            AccountMeta::new(fixture.authority, false),
-        ],
+        vec![AccountMeta::new(fixture.subscriber.pubkey(), true), AccountMeta::new(fixture.authority, false)],
     );
     build_and_send_transaction(
         &mut fixture.litesvm,

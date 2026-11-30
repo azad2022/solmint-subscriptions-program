@@ -1816,13 +1816,8 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
                 AccountMeta::new_readonly(fixture.plan, false),
             ],
         );
-        build_and_send_transaction(
-            &mut fixture.litesvm,
-            &[&fixture.subscriber],
-            &fixture.subscriber.pubkey(),
-            &abandoned,
-        )
-        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        build_and_send_transaction(&mut fixture.litesvm, &[&fixture.subscriber], &fixture.subscriber.pubkey(), &abandoned)
+            .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
         assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
     }
 

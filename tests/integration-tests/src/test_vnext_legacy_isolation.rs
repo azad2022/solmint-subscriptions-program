@@ -356,6 +356,78 @@ fn vnext_legacy_program_authority_and_transfer_routes_preserve_non_ata_lineage()
     let authority_before = litesvm.get_account(&vnext_authority).unwrap();
     let source_before = litesvm.get_account(&vnext_source).unwrap();
 
+    // The immutable Legacy Init route must not reinterpret either VNext account
+    // type as its SubscriptionAuthority, even when the source is the canonical ATA.
+    // Using the ATA isolates the Authority-account substitution from the legacy
+    // non-ATA source restriction tested separately below.
+    for substituted_authority in [vnext_authority, vnext_registry] {
+        let legacy_init_with_substituted_authority = Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(subscriber.pubkey(), true),
+                AccountMeta::new(substituted_authority, false),
+                AccountMeta::new_readonly(mint, false),
+                AccountMeta::new(subscriber_ata, false),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+                AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+            ],
+            data: vec![0],
+        };
+        assert!(
+            !send_signed(&mut litesvm, &subscriber, legacy_init_with_substituted_authority),
+            "immutable Legacy Init must reject a VNext Authority/Registry substituted into the legacy Authority account"
+        );
+        assert!(
+            fetch_account::<TokenAccount>(&litesvm, &subscriber_ata).delegate.is_none(),
+            "failed Legacy Init must not install a delegate on the canonical ATA"
+        );
+        assert_vnext_lineage_unchanged(
+            &litesvm,
+            &vnext_registry,
+            &registry_before.data,
+            registry_before.lamports,
+            &vnext_authority,
+            &authority_before.data,
+            authority_before.lamports,
+            &vnext_source,
+            &source_before.data,
+            source_before.lamports,
+            vnext_authority,
+        );
+    }
+
+    // Also supply the matching VNext Authority together with its dedicated
+    // non-ATA source. Legacy Init must not initialize or reinterpret that pair.
+    let legacy_init_with_vnext_source = Instruction {
+        program_id: PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(subscriber.pubkey(), true),
+            AccountMeta::new(vnext_authority, false),
+            AccountMeta::new_readonly(mint, false),
+            AccountMeta::new(vnext_source, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            AccountMeta::new_readonly(TOKEN_PROGRAM_ID, false),
+        ],
+        data: vec![0],
+    };
+    assert!(
+        !send_signed(&mut litesvm, &subscriber, legacy_init_with_vnext_source),
+        "immutable Legacy Init must reject the VNext source/Authority lineage"
+    );
+    assert_vnext_lineage_unchanged(
+        &litesvm,
+        &vnext_registry,
+        &registry_before.data,
+        registry_before.lamports,
+        &vnext_authority,
+        &authority_before.data,
+        authority_before.lamports,
+        &vnext_source,
+        &source_before.data,
+        source_before.lamports,
+        vnext_authority,
+    );
+
     // The old instruction is still valid for the canonical ATA. This proves
     // legacy dispatch remains active and is not silently disabled by additive VNext selectors.
     let (legacy_init, legacy_authority, _) = initialize_subscription_authority_action(&mut litesvm, &subscriber, mint);

@@ -796,16 +796,7 @@ fn vnext_revoke_rejects_subscriber_mint_authority_and_token_program_substitution
     let (_, wrong_source_authority) = derive_vnext_accounts(&subscriber.pubkey(), &mint, &wrong_source);
     let deadline = current_ts() + 3_600;
 
-    let authorize = authorize_ix(
-        &subscriber.pubkey(),
-        registry,
-        authority,
-        mint,
-        source,
-        0,
-        0,
-        deadline,
-    );
+    let authorize = authorize_ix(&subscriber.pubkey(), registry, authority, mint, source, 0, 0, deadline);
     build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &authorize).assert_ok();
 
     let registry_before = litesvm.get_account(&registry).unwrap();
@@ -816,44 +807,19 @@ fn vnext_revoke_rejects_subscriber_mint_authority_and_token_program_substitution
     assert_eq!(source_state_before.delegated_amount, u64::MAX);
 
     // A different valid mint or signer cannot borrow the consent lineage PDA.
-    let wrong_mint_revoke = revoke_ix(
-        &subscriber.pubkey(),
-        registry,
-        authority,
-        wrong_mint,
-        source,
-        1,
-        0,
-        deadline,
-    );
+    let wrong_mint_revoke = revoke_ix(&subscriber.pubkey(), registry, authority, wrong_mint, source, 1, 0, deadline);
     build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &wrong_mint_revoke)
         .assert_err(SubscriptionsError::AuthorityConsentRegistryInvalidPda);
 
-    let wrong_subscriber_revoke = revoke_ix(
-        &wrong_subscriber.pubkey(),
-        registry,
-        authority,
-        mint,
-        source,
-        1,
-        0,
-        deadline,
-    );
+    let wrong_subscriber_revoke =
+        revoke_ix(&wrong_subscriber.pubkey(), registry, authority, mint, source, 1, 0, deadline);
     build_and_send_transaction(litesvm, &[&wrong_subscriber], &wrong_subscriber.pubkey(), &wrong_subscriber_revoke)
         .assert_err(SubscriptionsError::AuthorityConsentRegistryInvalidPda);
 
     // A valid Authority PDA for another source account is not interchangeable
     // with the Authority recorded in this Registry.
-    let wrong_authority_revoke = revoke_ix(
-        &subscriber.pubkey(),
-        registry,
-        wrong_source_authority,
-        mint,
-        source,
-        1,
-        0,
-        deadline,
-    );
+    let wrong_authority_revoke =
+        revoke_ix(&subscriber.pubkey(), registry, wrong_source_authority, mint, source, 1, 0, deadline);
     build_and_send_transaction(litesvm, &[subscriber], &subscriber.pubkey(), &wrong_authority_revoke)
         .assert_err(SubscriptionsError::VNextAuthorityInvalidPda);
 

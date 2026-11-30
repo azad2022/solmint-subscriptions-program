@@ -1816,13 +1816,22 @@ fn vnext_legacy_revoke_and_recovery_reject_vnext_account_substitution_atomically
                 AccountMeta::new_readonly(fixture.plan, false),
             ],
         );
-        build_and_send_transaction(
+        let result = build_and_send_transaction(
             &mut fixture.litesvm,
             &[&fixture.subscriber],
             &fixture.subscriber.pubkey(),
             &abandoned,
-        )
-        .assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        );
+        // The legacy recovery loader checks its frozen v1 minimum size (155
+        // bytes) before checking the discriminator. The 116-byte Plan
+        // Revision Registry and 148-byte Subscription Lifecycle Registry
+        // therefore fail as InvalidAccountData; larger VNext accounts reach
+        // the discriminator gate and fail as InvalidAccountDiscriminator.
+        if target == fixture.plan_revision_registry || target == fixture.lifecycle_registry {
+            result.assert_err(SubscriptionsError::InvalidAccountData);
+        } else {
+            result.assert_err(SubscriptionsError::InvalidAccountDiscriminator);
+        }
         assert!(fixture.litesvm.get_account(&target).is_some(), "{label} must remain open");
     }
 

@@ -12,8 +12,8 @@ use spl_token_2022_interface::state::Account as TokenAccount;
 use crate::{
     tests::{
         asserts::TransactionResultExt,
-        constants::{MINT_DECIMALS, PROGRAM_ID, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID},
-        utils::{build_and_send_transaction, fetch_account, init_ata, init_aux_token_account, init_mint, setup},
+        constants::{MINT_DECIMALS, PROGRAM_ID, SYSTEM_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID},
+        utils::{build_and_send_transaction, current_ts, fetch_account, init_ata, init_aux_token_account, init_mint, setup},
     },
     AuthorityConsentRegistry, SubscriptionsError, VNextSubscriptionAuthority, AUTHORITY_REGISTRY_ACTIVE,
     AUTHORITY_REGISTRY_REVOKED,
